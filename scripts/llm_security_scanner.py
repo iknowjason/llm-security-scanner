@@ -2,6 +2,7 @@ import os
 import sys
 import argparse
 import json
+import re
 from pathlib import Path
 import openai
 from typing import List, Dict, Any
@@ -19,21 +20,25 @@ class CodeSecurityScanner:
     A security scanner that uses LLMs to detect vulnerabilities in code.
     """
     
-    def __init__(self, api_key: str, model: str = "gpt-4", provider: str = "openai"):
+    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4", provider: str = "openai"):
         """
         Initialize the scanner with the API key and model.
         
         Args:
             api_key: API key for the LLM provider
+            base_url: Optional base URL for the LLM provider
             model: Model to use (default: gpt-4)
             provider: LLM provider (openai or anthropic)
         """
         self.provider = provider
         self.model = model
+        self.base_url = base_url
+        self.api_key = api_key
         
         if provider == "openai":
             openai.api_key = api_key
-            self.api_key = api_key
+            if base_url:
+                openai.base_url = base_url
         elif provider == "anthropic":
             # Anthropic's Claude API
             import anthropic
@@ -42,7 +47,35 @@ class CodeSecurityScanner:
             raise ValueError(f"Unsupported provider: {provider}")
         
         logger.info(f"Initialized {provider} client with model {model}")
-    
+
+    def _parse_json_response(self, text: str) -> List[Dict[str, Any]]:
+        """
+        Extract and parse JSON from the LLM response, effectively ignoring 
+        markdown code block ticks and conversational filler.
+        """
+        text = text.strip()
+        
+        # 1. Try to extract payload from markdown code blocks
+        match = re.search(r'```(?:json)?\s*(.*?)\s*```', text, re.DOTALL | re.IGNORECASE)
+        if match:
+            json_str = match.group(1).strip()
+        else:
+            json_str = text
+            
+        # 2. If it still doesn't look like an array, find the boundaries
+        # Since our prompt specifically asks for a JSON array [...]
+        if not json_str.startswith('['):
+            start_idx = json_str.find('[')
+            end_idx = json_str.rfind(']')
+            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+                json_str = json_str[start_idx:end_idx+1]
+        
+        try:
+            return json.loads(json_str)
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse LLM response as JSON.\nError: {str(e)}\nRaw text:\n{text}")
+            return []
+
     def scan_file(self, file_path: str) -> Dict[str, Any]:
         """
         Scan a single file for security vulnerabilities.
@@ -250,6 +283,8 @@ class CodeSecurityScanner:
         
         If no vulnerabilities are found, return an empty array: []
         
+        Never include markdown for response. Always use raw JSON.
+
         Here is the code to analyze:
         
         ```{language}
@@ -282,13 +317,7 @@ class CodeSecurityScanner:
             )
             
             result = response.choices[0].message.content.strip()
-            
-            try:
-                vulnerabilities = json.loads(result)
-                return vulnerabilities
-            except json.JSONDecodeError:
-                logger.error(f"Failed to parse LLM response as JSON: {result}")
-                return []
+            return self._parse_json_response(result)
                 
         except Exception as e:
             logger.error(f"Error calling OpenAI API: {str(e)}")
@@ -317,14 +346,7 @@ class CodeSecurityScanner:
             )
             
             result = response.content[0].text.strip()
-            
-            try:
-                # Parse the JSON response
-                vulnerabilities = json.loads(result)
-                return vulnerabilities
-            except json.JSONDecodeError:
-                logger.error(f"Failed to parse LLM response as JSON: {result}")
-                return []
+            return self._parse_json_response(result)
                 
         except Exception as e:
             logger.error(f"Error calling Anthropic API: {str(e)}")
@@ -415,6 +437,7 @@ def main():
     api_group.add_argument('--provider', choices=['openai', 'anthropic'], default='openai',
                           help='LLM provider (default: openai)')
     api_group.add_argument('--api-key', help='API key for the LLM provider (can also be set with OPENAI_API_KEY or ANTHROPIC_API_KEY env var)')
+    api_group.add_argument('--base-url', help='Base URL for the LLM provider (can also be set with OPENAI_API_BASE or ANTHROPIC_API_BASE env var)')
     api_group.add_argument('--model', help='Model to use (default depends on provider)')
     
     # Scanning options
@@ -443,12 +466,14 @@ def main():
         
     # Get API key from args or environment variables
     api_key = args.api_key
+    base_url = args.base_url
     if not api_key:
         if args.provider == 'openai':
             api_key = os.getenv('OPENAI_API_KEY')
         elif args.provider == 'anthropic':
             api_key = os.getenv('ANTHROPIC_API_KEY')
-            
+    if not base_url:
+        base_url = os.getenv('OPENAI_API_BASE')
     if not api_key:
         parser.error(f'{args.provider.upper()}_API_KEY environment variable or --api-key must be set')
         
@@ -461,7 +486,7 @@ def main():
             model = 'claude-3-opus-20240229'
     
     # Initialize scanner
-    scanner = CodeSecurityScanner(api_key=api_key, model=model, provider=args.provider)
+    scanner = CodeSecurityScanner(api_key=api_key, base_url=base_url, model=model, provider=args.provider)
     
     # Perform scan
     if args.file:
