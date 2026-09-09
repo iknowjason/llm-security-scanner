@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Code Security Scan Report</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom scrollbar for code blocks */
+        pre::-webkit-scrollbar { height: 8px; }
+        pre::-webkit-scrollbar-track { background: #1f2937; }
+        pre::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen p-4 md:p-8">
+
+    <div class="max-w-7xl mx-auto space-y-6">
+        
+        <!-- Header & File Upload -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div>
+                <h1 class="text-2xl font-bold text-slate-900">Security Scan Report</h1>
+                <p class="text-slate-500 text-sm mt-1">Visualize and filter vulnerabilities detected by the LLM scanner.</p>
+            </div>
+            <div class="flex items-center gap-3">
+                <button id="btnSample" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium transition-colors">
+                    Load Sample Data
+                </button>
+                <div class="relative">
+                    <input type="file" id="fileInput" accept=".json" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer">
+                    <button class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors shadow-sm">
+                        Upload JSON Report
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Summary Cards -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4" id="summaryCards">
+            <!-- Populated by JS -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6"><p class="text-slate-400 text-center">Waiting for data...</p></div>
+        </div>
+
+        <!-- Controls (Filters & Sorting) -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col md:flex-row gap-4">
+            <div class="flex-1">
+                <input type="text" id="searchInput" placeholder="Search files or descriptions..." class="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all text-sm">
+            </div>
+            <div class="flex gap-4">
+                <select id="severityFilter" class="px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm">
+                    <option value="all">All Severities</option>
+                    <option value="Critical">Critical</option>
+                    <option value="High">High</option>
+                    <option value="Medium">Medium</option>
+                    <option value="Low">Low</option>
+                    <option value="Info">Info</option>
+                </select>
+                <select id="sortOrder" class="px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm">
+                    <option value="severity-desc">Severity (High to Low)</option>
+                    <option value="severity-asc">Severity (Low to High)</option>
+                    <option value="file-asc">File Name (A-Z)</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Results Container -->
+        <div id="resultsContainer" class="space-y-4">
+            <div class="text-center py-12 text-slate-500 bg-white rounded-xl border border-slate-200 border-dashed">
+                Please upload a JSON report or load sample data to view vulnerabilities.
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // State
+        let allVulnerabilities = [];
+        let summaryData = null;
+
+        // Severity mappings for colors and sorting weights
+        const severityConfig = {
+            'Critical': { weight: 5, bg: 'bg-red-50', border: 'border-red-200', text: 'text-red-700', badge: 'bg-red-100 text-red-800' },
+            'High':     { weight: 4, bg: 'bg-orange-50', border: 'border-orange-200', text: 'text-orange-700', badge: 'bg-orange-100 text-orange-800' },
+            'Medium':   { weight: 3, bg: 'bg-yellow-50', border: 'border-yellow-200', text: 'text-yellow-700', badge: 'bg-yellow-100 text-yellow-800' },
+            'Low':      { weight: 2, bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-700', badge: 'bg-blue-100 text-blue-800' },
+            'Info':     { weight: 1, bg: 'bg-slate-50', border: 'border-slate-200', text: 'text-slate-700', badge: 'bg-slate-200 text-slate-800' },
+            'Unknown':  { weight: 0, bg: 'bg-slate-50', border: 'border-slate-200', text: 'text-slate-700', badge: 'bg-slate-100 text-slate-600' }
+        };
+
+        // DOM Elements
+        const fileInput = document.getElementById('fileInput');
+        const btnSample = document.getElementById('btnSample');
+        const searchInput = document.getElementById('searchInput');
+        const severityFilter = document.getElementById('severityFilter');
+        const sortOrder = document.getElementById('sortOrder');
+        const summaryCards = document.getElementById('summaryCards');
+        const resultsContainer = document.getElementById('resultsContainer');
+
+        // Event Listeners
+        fileInput.addEventListener('change', handleFileUpload);
+        btnSample.addEventListener('click', loadSampleData);
+        searchInput.addEventListener('input', updateView);
+        severityFilter.addEventListener('change', updateView);
+        sortOrder.addEventListener('change', updateView);
+
+        function handleFileUpload(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    const data = JSON.parse(event.target.result);
+                    processData(data);
+                } catch (error) {
+                    alert("Error parsing JSON file. Please ensure it's a valid report generated by the scanner.");
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function processData(data) {
+            if (!data.results || !data.summary) {
+                alert("Invalid JSON format. Missing 'summary' or 'results' arrays.");
+                return;
+            }
+
+            summaryData = data.summary;
+            allVulnerabilities = [];
+
+            // Flatten data: Extract vulnerabilities and tag them with their parent file
+            data.results.forEach(fileResult => {
+                if (fileResult.status === 'completed' && fileResult.vulnerabilities) {
+                    fileResult.vulnerabilities.forEach(vuln => {
+                        allVulnerabilities.push({
+                            ...vuln,
+                            file: fileResult.file,
+                            language: fileResult.language
+                        });
+                    });
+                }
+            });
+
+            renderSummary();
+            updateView();
+        }
+
+        function updateView() {
+            if (!summaryData) return;
+
+            const searchTerm = searchInput.value.toLowerCase();
+            const severityLevel = severityFilter.value;
+            const sortSelection = sortOrder.value;
+
+            // Filter
+            let filtered = allVulnerabilities.filter(vuln => {
+                const matchesSearch = 
+                    (vuln.file && vuln.file.toLowerCase().includes(searchTerm)) ||
+                    (vuln.vulnerability_type && vuln.vulnerability_type.toLowerCase().includes(searchTerm)) ||
+                    (vuln.description && vuln.description.toLowerCase().includes(searchTerm));
+                
+                const matchesSeverity = severityLevel === 'all' || vuln.severity === severityLevel;
+
+                return matchesSearch && matchesSeverity;
+            });
+
+            // Sort
+            filtered.sort((a, b) => {
+                const weightA = (severityConfig[a.severity] || severityConfig['Unknown']).weight;
+                const weightB = (severityConfig[b.severity] || severityConfig['Unknown']).weight;
+
+                if (sortSelection === 'severity-desc') {
+                    if (weightA !== weightB) return weightB - weightA;
+                    return a.file.localeCompare(b.file);
+                } else if (sortSelection === 'severity-asc') {
+                    if (weightA !== weightB) return weightA - weightB;
+                    return a.file.localeCompare(b.file);
+                } else if (sortSelection === 'file-asc') {
+                    return a.file.localeCompare(b.file);
+                }
+            });
+
+            renderVulnerabilities(filtered);
+        }
+
+        function renderSummary() {
+            summaryCards.innerHTML = `
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-center">
+                    <span class="text-slate-500 text-sm font-medium">Total Files Scanned</span>
+                    <span class="text-3xl font-bold text-slate-800 mt-2">${summaryData.total_files_scanned}</span>
+                </div>
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-center">
+                    <span class="text-slate-500 text-sm font-medium">Vulnerable Files</span>
+                    <span class="text-3xl font-bold ${summaryData.vulnerable_files > 0 ? 'text-orange-600' : 'text-slate-800'} mt-2">${summaryData.vulnerable_files}</span>
+                </div>
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-center">
+                    <span class="text-slate-500 text-sm font-medium">Total Vulnerabilities</span>
+                    <span class="text-3xl font-bold ${summaryData.total_vulnerabilities > 0 ? 'text-red-600' : 'text-slate-800'} mt-2">${summaryData.total_vulnerabilities}</span>
+                </div>
+            `;
+        }
+
+        function renderVulnerabilities(vulnerabilities) {
+            if (vulnerabilities.length === 0) {
+                resultsContainer.innerHTML = `
+                    <div class="text-center py-12 text-slate-500 bg-white rounded-xl border border-slate-200 border-dashed">
+                        No vulnerabilities match your current filters. 🎉
+                    </div>
+                `;
+                return;
+            }
+
+            resultsContainer.innerHTML = vulnerabilities.map(vuln => {
+                const config = severityConfig[vuln.severity] || severityConfig['Unknown'];
+                const lines = vuln.line_numbers && vuln.line_numbers.length > 0 
+                    ? `Line ${vuln.line_numbers.join(', ')}` 
+                    : 'Unknown line';
+
+                return `
+                    <div class="rounded-xl border ${config.border} bg-white overflow-hidden shadow-sm hover:shadow-md transition-shadow">
+                        <div class="${config.bg} px-6 py-4 border-b ${config.border} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <div class="flex items-center gap-3 mb-1">
+                                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold uppercase tracking-wider ${config.badge}">${vuln.severity}</span>
+                                    <h3 class="font-bold text-lg text-slate-900">${vuln.vulnerability_type}</h3>
+                                </div>
+                                <div class="text-sm text-slate-600 font-mono bg-white/50 px-2 py-1 rounded inline-block mt-1 shadow-sm border border-white">
+                                    📄 ${vuln.file} <span class="text-slate-400 ml-2">|</span> <span class="${config.text} font-semibold ml-2">📍 ${lines}</span>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="p-6 space-y-4">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <h4 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Description</h4>
+                                    <p class="text-slate-700 text-sm">${vuln.description}</p>
+                                </div>
+                                <div>
+                                    <h4 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Impact</h4>
+                                    <p class="text-slate-700 text-sm">${vuln.impact}</p>
+                                </div>
+                            </div>
+                            
+                            <div class="pt-2 border-t border-slate-100">
+                                <h4 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Recommendation</h4>
+                                <p class="text-slate-800 text-sm mb-3">${vuln.recommendation}</p>
+                                
+                                ${vuln.fix_example ? `
+                                <div class="bg-slate-800 rounded-lg p-4 overflow-x-auto">
+                                    <pre><code class="text-green-400 text-sm font-mono leading-relaxed">${escapeHtml(vuln.fix_example)}</code></pre>
+                                </div>
+                                ` : ''}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // Utility: Escape HTML for code blocks to prevent XSS and rendering issues
+        function escapeHtml(unsafe) {
+            return (unsafe || "").toString()
+                 .replace(/&/g, "&amp;")
+                 .replace(/</g, "&lt;")
+                 .replace(/>/g, "&gt;")
+                 .replace(/"/g, "&quot;")
+                 .replace(/'/g, "&#039;");
+        }
+
+        // Mock data loading
+        function loadSampleData() {
+            const sampleJson = {
+                "summary": {
+                    "total_files_scanned": 12,
+                    "vulnerable_files": 2,
+                    "total_vulnerabilities": 4
+                },
+                "results": [
+                    {
+                        "file": "src/api/auth.js",
+                        "status": "completed",
+                        "language": "javascript",
+                        "vulnerabilities": [
+                            {
+                                "vulnerability_type": "SQL Injection",
+                                "description": "User input is directly concatenated into a raw database query without parameterization.",
+                                "severity": "Critical",
+                                "line_numbers": [45, 46],
+                                "impact": "An attacker could extract, modify, or delete sensitive database records, potentially leading to a full system compromise.",
+                                "recommendation": "Use prepared statements or parameterized queries provided by the database driver.",
+                                "fix_example": "// BAD\nconst query = `SELECT * FROM users WHERE email = '${req.body.email}'`;\n\n// GOOD\nconst query = 'SELECT * FROM users WHERE email = $1';\nconst values = [req.body.email];\nawait db.query(query, values);"
+                            },
+                            {
+                                "vulnerability_type": "Hardcoded Secret",
+                                "description": "A JWT signing secret is hardcoded directly into the source code.",
+                                "severity": "High",
+                                "line_numbers": [12],
+                                "impact": "Anyone with access to the source code can forge authentication tokens.",
+                                "recommendation": "Move secrets to environment variables.",
+                                "fix_example": "const JWT_SECRET = process.env.JWT_SECRET;"
+                            }
+                        ]
+                    },
+                    {
+                        "file": "utils/logger.py",
+                        "status": "completed",
+                        "language": "python",
+                        "vulnerabilities": [
+                            {
+                                "vulnerability_type": "Log Injection",
+                                "description": "Unsanitized user input is written directly to log files.",
+                                "severity": "Low",
+                                "line_numbers": [22],
+                                "impact": "Attackers can forge log entries or inject malicious scripts if logs are viewed in a web dashboard.",
+                                "recommendation": "Sanitize or encode user input before logging.",
+                                "fix_example": "import html\nlogger.info(f'User action: {html.escape(user_input)}')"
+                            },
+                            {
+                                "vulnerability_type": "Information Exposure",
+                                "description": "The application logs the full exception trace including database connection strings.",
+                                "severity": "Medium",
+                                "line_numbers": [35],
+                                "impact": "Sensitive infrastructure details could be exposed to developers or log management systems.",
+                                "recommendation": "Log a generic error message and sanitize exception details.",
+                                "fix_example": "except db.ConnectionError:\n    logger.error('Failed to connect to the database.')\n    # Do not log the full connection string"
+                            }
+                        ]
+                    }
+                ]
+            };
+            processData(sampleJson);
+            // Reset file input in case they uploaded something before
+            fileInput.value = '';
+        }
+    </script>
+</body>
+</html>
